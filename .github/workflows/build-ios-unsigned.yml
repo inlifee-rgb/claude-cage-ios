@@ -1,0 +1,82 @@
+name: Build Cage iOS unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/build-ios-unsigned.yml'
+      - 'mobile/**'
+      - 'ui/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cage-ios-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-ios:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: mobile/bindings/go.mod
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            mobile/bindings/go.sum
+
+      - name: Show toolchain versions
+        run: |
+          xcodebuild -version
+          swift --version
+          go version
+          node --version
+
+      - name: Install mobile UI dependencies
+        run: npm ci --prefix ui
+
+      - name: Build unsigned iOS app
+        env:
+          CAGE_APP_ID: com.inlifeergb.cage.mobile
+        run: bash mobile/build.sh ios
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          app="mobile/.build/ios/products/Debug-iphoneos/CageMobile.app"
+          test -d "$app"
+          version="$(tr -d '\r\n' < VERSION)"
+          out="$PWD/_output/ios"
+          rm -rf "$out"
+          mkdir -p "$out/Payload"
+          cp -R "$app" "$out/Payload/"
+          plutil -p "$out/Payload/CageMobile.app/Info.plist" | grep -E 'CFBundleIdentifier|CFBundleShortVersionString|MinimumOSVersion'
+          (cd "$out" && zip -qry "Cage-${version}-ios-unsigned.ipa" Payload)
+          (cd "$out" && shasum -a 256 "Cage-${version}-ios-unsigned.ipa" > SHA256SUMS)
+          ls -lh "$out"
+          cat "$out/SHA256SUMS"
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Cage-${{ github.run_number }}-ios-unsigned
+          path: _output/ios/
+          if-no-files-found: error
+          retention-days: 30
